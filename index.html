@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TÉLÉGRAPHE — Система Тайной Почты</title>
+<link href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=Cinzel+Decorative:wght@400;700&family=Cinzel:wght@400;600&display=swap" rel="stylesheet">
+
+<!-- Firebase -->
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getFirestore, collection, addDoc, query, where, orderBy, onSnapshot, serverTimestamp, doc, updateDoc, getDocs } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyC44Bga2Uk6idbjqsMwhSReD4MbglBjpV0",
+  authDomain: "telegraphe-royal.firebaseapp.com",
+  projectId: "telegraphe-royal",
+  storageBucket: "telegraphe-royal.firebasestorage.app",
+  messagingSenderId: "256454326951",
+  appId: "1:256454326951:web:656576d48eb35d68a13982"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+
+// ═══════════════════════════════
+// TAROT DATA
+// ═══════════════════════════════
+const TAROT = [
+  { num:'0',    name:'Le Mat',           sym:'☿', meaning:'Начало пути. Бесстрашный прыжок в неведомое.' },
+  { num:'I',    name:'Le Bateleur',      sym:'✦', meaning:'Воля и мастерство. Сила слова и разума.' },
+  { num:'II',   name:'La Papesse',       sym:'☽', meaning:'Тайное знание. Молчание хранит силу.' },
+  { num:'III',  name:"L'Impératrice",    sym:'♀', meaning:'Плодородие и щедрость. Созидание.' },
+  { num:'IV',   name:"L'Empereur",       sym:'♂', meaning:'Власть и порядок. Твёрдая рука судьбы.' },
+  { num:'V',    name:'Le Pape',          sym:'♃', meaning:'Традиция. Мост меж мирами.' },
+  { num:'VI',   name:"L'Amoureux",       sym:'♡', meaning:'Выбор пред перекрёстком. Любовь как испытание.' },
+  { num:'VII',  name:'Le Chariot',       sym:'⊕', meaning:'Победа в движении. Воля ведёт.' },
+  { num:'VIII', name:'La Justice',       sym:'⚖', meaning:'Равновесие. Всякое действие возвращается.' },
+  { num:'IX',   name:"L'Hermite",        sym:'⌛', meaning:'Одиночество ради мудрости.' },
+  { num:'X',    name:'Roue de Fortune',  sym:'⊛', meaning:'Колесо вращается. Примите перемены.' },
+  { num:'XI',   name:'La Force',         sym:'♾', meaning:'Внутренняя мощь. Укрощение нежностью.' },
+  { num:'XII',  name:'Le Pendu',         sym:'⚡', meaning:'Жертва ради прозрения.' },
+  { num:'XIII', name:'La Mort',          sym:'☠', meaning:'Трансформация. Конец одного — рождение иного.' },
+  { num:'XIV',  name:'La Tempérance',    sym:'⚗', meaning:'Алхимическое смешение. Терпение.' },
+  { num:'XV',   name:'Le Diable',        sym:'⛧', meaning:'Иллюзия цепей. Страсть владеет.' },
+  { num:'XVI',  name:'La Maison-Dieu',   sym:'⚑', meaning:'Молния откровения. Прозрение в руинах.' },
+  { num:'XVII', name:"L'Étoile",         sym:'★', meaning:'Надежда. Обновление после бури.' },
+  { num:'XVIII',name:'La Lune',          sym:'☾', meaning:'Тени и иллюзии. Ночной путь.' },
+  { num:'XIX',  name:'Le Soleil',        sym:'☉', meaning:'Радость и ясность. Свет победил.' },
+  { num:'XX',   name:'Le Jugement',      sym:'♇', meaning:'Пробуждение. Воскресение к новой жизни.' },
+  { num:'XXI',  name:'Le Monde',         sym:'⊗', meaning:'Завершение круга. Танец мироздания.' },
+];
+function randCard() { return TAROT[Math.floor(Math.random()*TAROT.length)]; }
+
+const CITIES = {
+  Paris:{x:196,y:121}, London:{x:178,y:74}, Vienna:{x:302,y:114},
+  Petersburg:{x:398,y:61}, Constantinople:{x:368,y:168},
+  Venice:{x:258,y:141}, Prague:{x:270,y:98}, Lisbon:{x:100,y:151}
+};
+const ORIGIN = {x:225,y:113};
+
+const MLAT = ['Januarii','Februarii','Martii','Aprilis','Maii','Junii','Julii','Augusti','Septembris','Octobris','Novembris','Decembris'];
+
+// ═══════════════════════════════
+// STATE
+// ═══════════════════════════════
+let currentUser = null;
+let previewCard = null;
+let unsubscribe = null;
+let transit = 0;
+
+// ═══════════════════════════════
+// INIT
+// ═══════════════════════════════
+window.addEventListener('DOMContentLoaded', () => {
+  const d = new Date();
+  const ds = `Die ${d.getDate()}° · ${MLAT[d.getMonth()]} · Anno Domini MDCCCXVIII`;
+  document.getElementById('letterDate').textContent = ds;
+  document.getElementById('headerDate').textContent = ds;
+
+  generateStars();
+  startShootingStars();
+  setInterval(twinkleCities, 1700);
+
+  document.getElementById('messageField').addEventListener('input', refreshPreview);
+  document.getElementById('fromSig').addEventListener('input', () => {
+    document.getElementById('sigPreview').textContent = document.getElementById('fromSig').value.trim() || '—';
+  });
+});
+
+// ═══════════════════════════════
+// LOGIN
+// ═══════════════════════════════
+window.enterSystem = function() {
+  const name = document.getElementById('loginName').value.trim();
+  if (!name) { shakeLogin(); return; }
+  currentUser = name;
+  document.getElementById('loginScreen').style.display = 'none';
+  document.getElementById('mainApp').style.display = 'block';
+  document.getElementById('currentUserLabel').textContent = name;
+  document.getElementById('fromSig').value = name;
+  document.getElementById('sigPreview').textContent = name;
+  subscribeToInbox(name);
+};
+
+window.loginKeydown = function(e) {
+  if (e.key === 'Enter') window.enterSystem();
+};
+
+function shakeLogin() {
+  const box = document.getElementById('loginBox');
+  box.style.animation = 'shake 0.4s ease';
+  setTimeout(() => box.style.animation = '', 500);
+}
+
+// ═══════════════════════════════
+// INBOX SUBSCRIPTION
+// ═══════════════════════════════
+function subscribeToInbox(userName) {
+  if (unsubscribe) unsubscribe();
+  const q = query(
+    collection(db, 'letters'),
+    where('to', '==', userName),
+    orderBy('createdAt', 'desc')
+  );
+  unsubscribe = onSnapshot(q, (snapshot) => {
+    const inbox = document.getElementById('inboxList');
+    inbox.innerHTML = '';
+    let unread = 0;
+    snapshot.forEach(docSnap => {
+      const letter = { id: docSnap.id, ...docSnap.data() };
+      if (!letter.read) unread++;
+      renderInboxItem(letter, inbox);
+    });
+    const badge = document.getElementById('inboxBadge');
+    badge.textContent = unread > 0 ? unread : '';
+    badge.style.display = unread > 0 ? 'inline-flex' : 'none';
+  });
+}
+
+function renderInboxItem(letter, container) {
+  const card = document.createElement('div');
+  card.className = 'inbox-item' + (letter.read ? ' read' : ' unread');
+  const d = letter.createdAt ? new Date(letter.createdAt.seconds * 1000) : new Date();
+  const ts = d.toLocaleDateString('ru-RU', {day:'2-digit',month:'2-digit'}) + ' · ' + d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+  card.innerHTML = `
+    <div class="inbox-from">От: ${esc(letter.from)} ${letter.read ? '' : '<span class="new-dot">●</span>'}</div>
+    <div class="inbox-preview">${esc(letter.message).substring(0,60)}...</div>
+    <div class="inbox-meta">${ts} · ${esc(letter.dest||'')} · <em>${esc(letter.tarotName||'')}</em></div>
+  `;
+  card.onclick = () => openLetter(letter, card);
+  container.appendChild(card);
+}
+
+async function openLetter(letter, cardEl) {
+  // Mark as read
+  if (!letter.read) {
+    await updateDoc(doc(db, 'letters', letter.id), { read: true });
+    cardEl.classList.remove('unread');
+    cardEl.classList.add('read');
+    cardEl.querySelector('.new-dot')?.remove();
+  }
+
+  const modal = document.getElementById('letterModal');
+  const d = letter.createdAt ? new Date(letter.createdAt.seconds * 1000) : new Date();
+  const ds = `Die ${d.getDate()}° · ${MLAT[d.getMonth()]} · MDCCCXVIII`;
+
+  document.getElementById('modalFrom').textContent = letter.from;
+  document.getElementById('modalTo').textContent = letter.to;
+  document.getElementById('modalDate').textContent = ds;
+  document.getElementById('modalBody').textContent = letter.message;
+  document.getElementById('modalSig').textContent = letter.from;
+  document.getElementById('modalTarotNum').textContent = letter.tarotNum || '?';
+  document.getElementById('modalTarotSym').textContent = letter.tarotSym || '✦';
+  document.getElementById('modalTarotName').textContent = letter.tarotName || '—';
+  document.getElementById('modalTarotMeaning').textContent = letter.tarotMeaning || '—';
+
+  modal.style.display = 'flex';
+  setTimeout(() => modal.classList.add('open'), 10);
+
+  // Pre-fill reply
+  document.getElementById('toField').value = letter.from;
+}
+
+window.closeModal = function() {
+  const modal = document.getElementById('letterModal');
+  modal.classList.remove('open');
+  setTimeout(() => modal.style.display = 'none', 300);
+};
+
+// ═══════════════════════════════
+// SEND LETTER
+// ═══════════════════════════════
+window.sendLetter = async function() {
+  const from = document.getElementById('fromSig').value.trim() || currentUser;
+  const to   = document.getElementById('toField').value.trim();
+  const dest = document.getElementById('destField').value;
+  const msg  = document.getElementById('messageField').value.trim();
+
+  if (!to)   { addLog('Укажите получателя.'); return; }
+  if (!msg)  { addLog('Депеша пуста.'); return; }
+  if (!dest) { addLog('Укажите город назначения.'); return; }
+  if (to.toLowerCase() === currentUser.toLowerCase()) { addLog('Нельзя писать самому себе.'); return; }
+
+  const card = previewCard || randCard();
+
+  // Flash
+  document.getElementById('sendFlash').classList.add('active');
+  setTimeout(() => document.getElementById('sendFlash').classList.remove('active'), 480);
+
+  try {
+    await addDoc(collection(db, 'letters'), {
+      from, to, dest, message: msg,
+      tarotNum: card.num, tarotSym: card.sym,
+      tarotName: card.name, tarotMeaning: card.meaning,
+      read: false,
+      createdAt: serverTimestamp()
+    });
+
+    addLog(`Депеша для "${to}" принята. Аркан ${card.num}: ${card.name}.`);
+    addLog(`Почтальон отправлен в ${dest}.`, 'mapLog');
+    animateLetter(dest, card);
+
+    // Reset form
+    document.getElementById('messageField').value = '';
+    document.getElementById('toField').value = '';
+    document.getElementById('destField').value = '';
+    previewCard = null;
+    document.getElementById('tnum').textContent = '•';
+    document.getElementById('tsym').textContent = '✦';
+    document.getElementById('tname').textContent = '— — —';
+    document.getElementById('tprophecy').textContent = 'Напишите послание, дабы звёзды назначили ему карту судьбы...';
+
+  } catch(e) {
+    addLog('Ошибка: ' + e.message);
+    console.error(e);
+  }
+};
+
+// ═══════════════════════════════
+// TAROT PREVIEW
+// ═══════════════════════════════
+function refreshPreview() {
+  const msg = document.getElementById('messageField').value.trim();
+  if (msg.length > 5 && !previewCard) {
+    previewCard = randCard();
+    document.getElementById('tnum').textContent = previewCard.num;
+    document.getElementById('tsym').textContent = previewCard.sym;
+    document.getElementById('tname').textContent = previewCard.name;
+    document.getElementById('tprophecy').textContent = previewCard.meaning;
+  }
+  if (msg.length <= 5) {
+    previewCard = null;
+    document.getElementById('tnum').textContent = '•';
+    document.getElementById('tsym').textContent = '✦';
+    document.getElementById('tname').textContent = '— — —';
+    document.getElementById('tprophecy').textContent = 'Напишите послание, дабы звёзды назначили ему карту судьбы...';
+  }
+}
+
+// ═══════════════════════════════
+// MAP ANIMATION
+// ═══════════════════════════════
+function animateLetter(dest, card) {
+  const c = CITIES[dest]; if (!c) return;
+  const svgG = document.getElementById('flyingLetters');
+  const ns = 'http://www.w3.org/2000/svg';
+  const dur = (3.5 + Math.random()*2)*1000;
+
+  const line = document.createElementNS(ns,'line');
+  line.setAttribute('x1',ORIGIN.x); line.setAttribute('y1',ORIGIN.y);
+  line.setAttribute('x2',ORIGIN.x); line.setAttribute('y2',ORIGIN.y);
+  line.setAttribute('stroke','rgba(201,168,76,0.3)');
+  line.setAttribute('stroke-width','0.7');
+  line.setAttribute('stroke-dasharray','3,3');
+  svgG.appendChild(line);
+
+  const g = document.createElementNS(ns,'g');
+  const circ = document.createElementNS(ns,'circle');
+  circ.setAttribute('r','10'); circ.setAttribute('fill','rgba(74,26,110,0.55)');
+  circ.setAttribute('stroke','rgba(201,168,76,0.55)'); circ.setAttribute('stroke-width','0.7');
+  g.appendChild(circ);
+  const txt = document.createElementNS(ns,'text');
+  txt.setAttribute('font-size','10'); txt.setAttribute('fill','#e8c96a');
+  txt.setAttribute('text-anchor','middle'); txt.setAttribute('dominant-baseline','middle');
+  txt.setAttribute('font-family','serif'); txt.textContent = card.sym;
+  g.appendChild(txt);
+  svgG.appendChild(g);
+
+  const sx=ORIGIN.x, sy=ORIGIN.y, ex=c.x, ey=c.y, t0=performance.now();
+  transit++; document.getElementById('transitCount').textContent = transit+' в пути';
+
+  function step(now) {
+    const t = Math.min((now-t0)/dur,1);
+    const ease = t<0.5?2*t*t:-1+(4-2*t)*t;
+    const x=sx+(ex-sx)*ease, y=sy+(ey-sy)*ease;
+    const arcY=y+Math.sin(t*Math.PI)*-24;
+    g.setAttribute('transform',`translate(${x},${arcY})`);
+    line.setAttribute('x2',x); line.setAttribute('y2',arcY);
+    let op=1;
+    if(t<0.08)op=t/0.08; if(t>0.88)op=(1-t)/0.12;
+    g.style.opacity=op;
+    if(t<1){requestAnimationFrame(step);}
+    else{
+      g.remove(); line.remove();
+      transit=Math.max(0,transit-1);
+      document.getElementById('transitCount').textContent=transit+' в пути';
+      addLog(`Депеша прибыла в ${dest}. Аркан: ${card.name}.`,'mapLog');
+      flashCity(c.x,c.y);
+    }
+  }
+  requestAnimationFrame(step);
+}
+
+function flashCity(cx,cy) {
+  const svgG=document.getElementById('flyingLetters');
+  const ns='http://www.w3.org/2000/svg';
+  for(let i=0;i<4;i++){
+    setTimeout(()=>{
+      const c=document.createElementNS(ns,'circle');
+      c.setAttribute('cx',cx); c.setAttribute('cy',cy);
+      c.setAttribute('r','4'); c.setAttribute('fill','none');
+      c.setAttribute('stroke','#e8c96a'); c.setAttribute('stroke-width','1.1');
+      svgG.appendChild(c);
+      let r=4,op=1;
+      (function exp(){r+=2.5;op-=0.065;c.setAttribute('r',r);c.style.opacity=op;if(op>0)requestAnimationFrame(exp);else c.remove();})();
+    },i*175);
+  }
+}
+
+// ═══════════════════════════════
+// LOGS
+// ═══════════════════════════════
+function addLog(msg, id='statusLog') {
+  const el=document.getElementById(id);
+  const p=document.createElement('p');
+  p.textContent='◈ '+msg;
+  el.insertBefore(p,el.firstChild);
+  while(el.children.length>5)el.lastChild.remove();
+}
+
+// ═══════════════════════════════
+// STARS & AMBIENT
+// ═══════════════════════════════
+function generateStars() {
+  const layer=document.getElementById('starsLayer');
+  for(let i=0;i<200;i++){
+    const el=document.createElement('div');
+    el.className='star';
+    const sz=(Math.random()*2.2+0.5).toFixed(1);
+    const dur=(Math.random()*4+2).toFixed(1);
+    const delay=-(Math.random()*6).toFixed(1);
+    const minO=(Math.random()*0.12+0.04).toFixed(2);
+    const maxO=(Math.random()*0.5+0.25).toFixed(2);
+    el.style.cssText=`width:${sz}px;height:${sz}px;top:${Math.random()*100}%;left:${Math.random()*100}%;--dur:${dur}s;--delay:${delay}s;--min-op:${minO};--max-op:${maxO};opacity:${minO};`;
+    layer.appendChild(el);
+  }
+}
+
+function startShootingStars() {
+  const layer=document.getElementById('starsLayer');
+  const st=document.createElement('style');
+  st.textContent='@keyframes shootStar{0%{opacity:0;transform:translateX(0) rotate(15deg)}35%{opacity:1}100%{opacity:0;transform:translateX(90px) rotate(15deg)}}';
+  document.head.appendChild(st);
+  function shoot(){
+    const el=document.createElement('div');
+    el.style.cssText=`position:absolute;top:${Math.random()*55}%;left:${Math.random()*75}%;width:${50+Math.random()*70}px;height:1px;background:linear-gradient(90deg,transparent,rgba(232,201,106,0.85),transparent);transform:rotate(${12+Math.random()*18}deg);opacity:0;animation:shootStar 1.1s ease-out forwards;pointer-events:none;`;
+    layer.appendChild(el);
+    setTimeout(()=>el.remove(),1300);
+    setTimeout(shoot,5000+Math.random()*9000);
+  }
+  setTimeout(shoot,3000);
+}
+
+function twinkleCities() {
+  const dots=document.querySelectorAll('.city-dot');
+  if(!dots.length)return;
+  const d=dots[Math.floor(Math.random()*dots.length)];
+  const r=parseFloat(d.getAttribute('r'));
+  d.setAttribute('r',r+2.5); d.style.filter='drop-shadow(0 0 7px #e8c96a)';
+  setTimeout(()=>{d.setAttribute('r',r);d.style.filter='';},650);
+}
+
+function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+// Tab switching
+window.showTab = function(tab) {
+  document.querySelectorAll('.tab-content').forEach(el => el.style.display='none');
+  document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+  document.getElementById('tab-'+tab).style.display='block';
+  document.querySelector(`[data-tab="${tab}"]`).classList.add('active');
+};
+</script>
+
+<style>
+:root {
+  --parchment: #f2e8d5;
+  --ink: #1a0f00;
+  --ink-faded: #3d2b1f;
+  --sepia: #8b5e3c;
+  --sepia-light: #c4956a;
+  --gold: #c9a84c;
+  --gold-light: #e8c96a;
+  --gold-dim: #7a6020;
+  --red-wax: #8b1a1a;
+  --deep-violet: #10082a;
+  --cosmic-bg: #060411;
+}
+
+*{margin:0;padding:0;box-sizing:border-box;}
+html{scroll-behavior:smooth;}
+
+body{
+  background:var(--cosmic-bg); font-family:'IM Fell English',serif;
+  color:var(--ink); overflow-x:hidden; min-height:100vh;
+  cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M12 2L13.5 10L21 12L13.5 14L12 22L10.5 14L3 12L10.5 10Z' fill='%23c9a84c' opacity='0.85'/%3E%3C/svg%3E") 12 12, crosshair;
+}
+
+.cosmos-bg{position:fixed;inset:0;pointer-events:none;z-index:0;background:radial-gradient(ellipse at 15% 25%,rgba(74,26,110,.35) 0%,transparent 55%),radial-gradient(ellipse at 85% 65%,rgba(13,26,58,.45) 0%,transparent 55%),var(--cosmic-bg);}
+.stars-layer{position:fixed;inset:0;pointer-events:none;z-index:1;overflow:hidden;}
+.star{position:absolute;background:white;border-radius:50%;animation:starTwinkle var(--dur,3s) ease-in-out infinite;animation-delay:var(--delay,0s);}
+@keyframes starTwinkle{0%,100%{opacity:var(--min-op,.2);transform:scale(1)}50%{opacity:var(--max-op,.8);transform:scale(1.4)}}
+body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:9999;opacity:.4;mix-blend-mode:overlay;background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 512 512' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.75' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.05'/%3E%3C/svg%3E");}
+
+.frame{position:fixed;inset:0;pointer-events:none;z-index:10;}
+.frame::before{content:'';position:absolute;inset:8px;border:1px solid rgba(201,168,76,.18);}
+.frame::after{content:'';position:absolute;inset:14px;border:1px solid rgba(201,168,76,.07);}
+
+.csigil{position:fixed;width:70px;height:70px;pointer-events:none;z-index:11;opacity:.3;}
+.csigil.tl{top:0;left:0}.csigil.tr{top:0;right:0;transform:scaleX(-1)}.csigil.bl{bottom:0;left:0;transform:scaleY(-1)}.csigil.br{bottom:0;right:0;transform:scale(-1,-1)}
+
+.mcipher{position:fixed;writing-mode:vertical-rl;font-family:'Cinzel',serif;font-size:.38rem;letter-spacing:.4rem;color:var(--gold);opacity:.1;pointer-events:none;z-index:15;padding:0 .5rem;}
+.mcipher.right{right:0;top:50%;transform:translateY(-50%)}
+.mcipher.left{left:0;top:50%;transform:translateY(-50%) rotate(180deg)}
+
+.send-flash{position:fixed;inset:0;pointer-events:none;z-index:500;opacity:0;transition:opacity .25s;background:radial-gradient(ellipse at center,rgba(201,168,76,.14) 0%,transparent 70%);}
+.send-flash.active{opacity:1}
+
+/* ══ LOGIN SCREEN ══ */
+#loginScreen{
+  position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(ellipse at center,rgba(30,10,60,.95) 0%,rgba(6,4,17,.98) 100%);
+}
+#loginBox{
+  text-align:center;padding:3rem 3.5rem;border:1px solid rgba(201,168,76,.35);
+  background:rgba(8,5,20,.9);box-shadow:0 0 80px rgba(74,26,110,.4),inset 0 0 60px rgba(74,26,110,.1);
+  max-width:460px;width:90%;position:relative;
+}
+#loginBox::before,#loginBox::after{content:'';position:absolute;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,var(--gold-dim),transparent);}
+#loginBox::before{top:12px}#loginBox::after{bottom:12px}
+
+.login-glyph{font-size:3rem;color:var(--gold);display:block;margin-bottom:1rem;filter:drop-shadow(0 0 20px rgba(201,168,76,.5));animation:loginGlyph 4s ease-in-out infinite alternate;}
+@keyframes loginGlyph{from{filter:drop-shadow(0 0 15px rgba(201,168,76,.4))}to{filter:drop-shadow(0 0 35px rgba(201,168,76,.8))}}
+
+.login-title{font-family:'Cinzel Decorative',serif;font-size:1.8rem;color:var(--gold-light);letter-spacing:.3rem;margin-bottom:.3rem;text-shadow:0 0 40px rgba(201,168,76,.4);}
+.login-sub{font-family:'Cinzel',serif;font-size:.5rem;letter-spacing:.4rem;color:var(--sepia-light);text-transform:uppercase;margin-bottom:.5rem;opacity:.75;}
+.login-motto{font-family:'IM Fell English',serif;font-style:italic;color:var(--sepia-light);font-size:.85rem;margin-bottom:2rem;opacity:.7;}
+
+.login-label{font-family:'Cinzel',serif;font-size:.48rem;letter-spacing:.3rem;color:var(--gold-dim);text-transform:uppercase;display:block;margin-bottom:.5rem;text-align:left;}
+.login-input{
+  width:100%;background:transparent;border:none;border-bottom:1px solid rgba(201,168,76,.4);
+  padding:.5rem 0;font-family:'IM Fell English',serif;font-style:italic;font-size:1.1rem;
+  color:var(--parchment);outline:none;text-align:center;margin-bottom:1.5rem;
+  transition:border-color .3s;
+}
+.login-input:focus{border-bottom-color:var(--gold);}
+.login-input::placeholder{color:rgba(196,149,106,.35);}
+
+.login-btn{
+  background:transparent;border:1px solid var(--gold-dim);padding:.7rem 2.5rem;
+  font-family:'Cinzel',serif;font-size:.58rem;letter-spacing:.35rem;color:var(--gold-light);
+  text-transform:uppercase;cursor:pointer;transition:all .3s;
+}
+.login-btn:hover{background:rgba(201,168,76,.1);border-color:var(--gold);box-shadow:0 0 25px rgba(201,168,76,.2);}
+
+.login-hint{font-family:'IM Fell English',serif;font-style:italic;font-size:.7rem;color:rgba(196,149,106,.45);margin-top:1.2rem;}
+
+@keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+
+/* ══ MASTHEAD ══ */
+.masthead{position:relative;z-index:20;text-align:center;padding:3rem 2rem 2rem;border-bottom:1px solid rgba(201,168,76,.22);background:linear-gradient(180deg,rgba(6,4,17,.98) 0%,rgba(12,7,28,.92) 100%);}
+.masthead-eyebrow{font-family:'Cinzel',serif;font-size:.52rem;letter-spacing:.5rem;color:var(--sepia-light);text-transform:uppercase;margin-bottom:.7rem;opacity:.72;}
+.masthead-title{font-family:'Cinzel Decorative',serif;font-size:clamp(2rem,6vw,4.5rem);color:var(--gold-light);letter-spacing:.4rem;line-height:1;margin:.3rem 0;text-shadow:0 0 60px rgba(201,168,76,.5),2px 2px 0 rgba(0,0,0,.95);display:inline-block;}
+.masthead-title::before,.masthead-title::after{content:'✦';font-size:.38em;vertical-align:middle;color:var(--sepia-light);margin:0 .5em;animation:spulse 2.5s ease-in-out infinite alternate;}
+@keyframes spulse{from{opacity:.35;text-shadow:none}to{opacity:1;text-shadow:0 0 14px var(--gold-light)}}
+.masthead-motto{font-family:'IM Fell English',serif;font-style:italic;font-size:.92rem;letter-spacing:.18rem;color:var(--sepia-light);margin:.7rem 0 .4rem;opacity:.78;}
+.masthead-date{font-family:'Cinzel',serif;font-size:.5rem;letter-spacing:.28rem;color:var(--gold);opacity:.52;margin-top:.3rem;}
+.orn-sep{color:var(--gold-dim);font-size:.85rem;letter-spacing:.7rem;display:block;margin:.4rem 0;opacity:.45;}
+
+/* User badge */
+.user-badge{display:inline-flex;align-items:center;gap:.5rem;margin-top:.6rem;padding:.3rem .8rem;border:1px solid rgba(201,168,76,.2);background:rgba(201,168,76,.06);font-family:'Cinzel',serif;font-size:.48rem;letter-spacing:.2rem;color:var(--sepia-light);}
+.user-badge-name{color:var(--gold-light);font-weight:600;}
+
+/* ══ MAIN LAYOUT ══ */
+#mainApp{display:none;}
+.main-wrap{position:relative;z-index:20;max-width:1400px;margin:0 auto;padding:2rem;display:grid;grid-template-columns:1fr 1fr;gap:2rem;align-items:start;}
+
+.slabel{font-family:'Cinzel',serif;font-size:.5rem;letter-spacing:.42rem;color:var(--gold);text-transform:uppercase;margin-bottom:1rem;display:flex;align-items:center;gap:.8rem;opacity:.82;}
+.slabel::before,.slabel::after{content:'';flex:1;height:1px;background:linear-gradient(90deg,transparent,var(--gold-dim),transparent);}
+
+/* ══ TABS ══ */
+.tabs{display:flex;gap:0;margin-bottom:1.2rem;border-bottom:1px solid rgba(201,168,76,.2);}
+.tab-btn{
+  background:transparent;border:none;border-bottom:2px solid transparent;
+  padding:.5rem 1.2rem;font-family:'Cinzel',serif;font-size:.48rem;letter-spacing:.25rem;
+  color:rgba(196,149,106,.5);text-transform:uppercase;cursor:pointer;transition:all .25s;
+  position:relative;margin-bottom:-1px;
+}
+.tab-btn.active{color:var(--gold-light);border-bottom-color:var(--gold);}
+.tab-btn:hover{color:var(--sepia-light);}
+.inbox-badge{
+  display:none;position:absolute;top:2px;right:4px;width:16px;height:16px;
+  background:var(--red-wax);border-radius:50%;font-family:'Cinzel',serif;
+  font-size:.38rem;color:rgba(255,220,180,.9);align-items:center;justify-content:center;
+}
+.tab-content{display:none;}
+.tab-content.active-tab{display:block;}
+
+/* ══ PARCHMENT ══ */
+.parchment-paper{
+  background:radial-gradient(ellipse at 15% 15%,rgba(255,248,220,.13) 0%,transparent 50%),radial-gradient(ellipse at 85% 85%,rgba(180,135,70,.07) 0%,transparent 50%),linear-gradient(158deg,#f6ead2 0%,#ecd9b0 25%,#e4cfa0 55%,#edd9b8 80%,#f2e4cc 100%);
+  border:1px solid var(--sepia);
+  box-shadow:inset 0 0 80px rgba(139,94,60,.13),0 8px 40px rgba(0,0,0,.85);
+  padding:2.8rem 2.6rem 2.2rem;position:relative;min-height:480px;overflow:hidden;
+}
+.parchment-paper::before{content:'';position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,transparent 0px,transparent 30px,rgba(139,94,60,.07) 30px,rgba(139,94,60,.07) 31px);}
+.parchment-paper::after{content:'';position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 40%,rgba(139,94,60,.15) 100%);}
+
+.letter-watermark{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:200px;height:200px;opacity:.035;pointer-events:none;z-index:0;}
+
+.postmark{position:absolute;width:68px;height:68px;border:2px solid rgba(139,26,26,.58);border-radius:50%;top:1rem;right:1rem;display:flex;align-items:center;justify-content:center;transform:rotate(-13deg);pointer-events:none;z-index:2;}
+.postmark-text{font-family:'Cinzel',serif;font-size:.27rem;letter-spacing:.06rem;color:rgba(139,26,26,.62);text-align:center;line-height:1.5;text-transform:uppercase;}
+
+.letter-header{text-align:center;margin-bottom:1.6rem;padding-bottom:.9rem;position:relative;z-index:1;border-bottom:1px solid rgba(139,94,60,.2);}
+.letter-brand{font-family:'Cinzel Decorative',serif;font-size:.56rem;letter-spacing:.22rem;color:var(--sepia);display:block;margin-bottom:.18rem;}
+.letter-flourish{color:var(--sepia-light);font-size:.95rem;letter-spacing:.35rem;display:block;opacity:.6;}
+.letter-date-right{font-family:'IM Fell English',serif;font-style:italic;font-size:.76rem;color:var(--ink-faded);text-align:right;margin-bottom:1rem;position:relative;z-index:1;}
+
+.fgroup{margin-bottom:1rem;position:relative;z-index:1;}
+.flabel{font-family:'Cinzel',serif;font-size:.46rem;letter-spacing:.26rem;color:var(--sepia);text-transform:uppercase;display:block;margin-bottom:.26rem;}
+.finput{width:100%;background:transparent;border:none;border-bottom:1px solid rgba(139,94,60,.32);padding:.26rem 0;font-family:'IM Fell English',serif;font-style:italic;font-size:1rem;color:var(--ink);outline:none;transition:border-color .3s;}
+.finput:focus{border-bottom-color:var(--sepia);}
+.finput::placeholder{color:rgba(61,43,31,.28);font-style:italic;}
+.finput option{background:var(--parchment);color:var(--ink);font-style:normal;}
+
+.letter-body{width:100%;background:transparent;border:none;padding:.4rem 0;font-family:'IM Fell English',serif;font-style:italic;font-size:1.02rem;color:var(--ink);outline:none;resize:none;line-height:31px;min-height:175px;position:relative;z-index:1;}
+.letter-body::placeholder{color:rgba(61,43,31,.25);}
+
+.letter-sig{text-align:right;margin-top:1.2rem;position:relative;z-index:1;}
+.letter-sig-line{width:52%;margin-left:auto;border-top:1px solid rgba(139,94,60,.22);padding-top:.38rem;font-family:'IM Fell English',serif;font-style:italic;font-size:.88rem;color:var(--ink-faded);}
+
+/* ══ TAROT PREVIEW ══ */
+.tarot-preview-box{margin-top:1.2rem;display:flex;gap:1.1rem;align-items:center;padding:.8rem 1rem;border:1px solid rgba(201,168,76,.18);background:rgba(6,4,17,.55);position:relative;overflow:hidden;}
+.tarot-preview-box::before{content:'';position:absolute;inset:0;pointer-events:none;background:linear-gradient(135deg,rgba(74,26,110,.1) 0%,rgba(13,26,58,.1) 100%);}
+.tmini{width:60px;height:102px;flex-shrink:0;border:1px solid var(--gold-dim);border-radius:3px;background:var(--deep-violet);overflow:hidden;box-shadow:0 4px 16px rgba(0,0,0,.75);transition:transform .35s;position:relative;}
+.tmini:hover{transform:scale(1.06) rotate(-1deg);}
+.tmini-inner{position:absolute;inset:3px;border:1px solid rgba(201,168,76,.25);border-radius:2px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;background:linear-gradient(160deg,rgba(74,26,110,.7) 0%,rgba(13,26,58,.9) 100%);}
+.tmini-number{font-family:'Cinzel',serif;font-size:.38rem;color:rgba(201,168,76,.55);}
+.tmini-symbol{font-size:1.4rem;line-height:1;filter:drop-shadow(0 0 7px var(--gold-light));}
+.tmini-name{font-family:'Cinzel',serif;font-size:.24rem;letter-spacing:.05rem;color:var(--gold-light);text-align:center;text-transform:uppercase;line-height:1.3;padding:0 2px;}
+.tprophecy{flex:1;position:relative;z-index:1;}
+.tprophecy-label{font-family:'Cinzel',serif;font-size:.4rem;letter-spacing:.26rem;color:var(--gold-dim);text-transform:uppercase;margin-bottom:.25rem;display:block;}
+.tprophecy-text{font-family:'IM Fell English',serif;font-style:italic;font-size:.78rem;color:var(--sepia-light);line-height:1.52;opacity:.88;}
+
+/* ══ SEND ══ */
+.send-area{display:flex;gap:1.1rem;margin-top:1rem;align-items:center;}
+.wax-btn{width:68px;height:68px;border-radius:50%;border:none;cursor:pointer;flex-shrink:0;background:radial-gradient(circle at 38% 33%,#c42a2a 0%,#8b1a1a 52%,#5a0808 100%);box-shadow:0 6px 22px rgba(139,26,26,.65),inset 0 2px 5px rgba(255,180,180,.22),inset 0 -2px 4px rgba(0,0,0,.4);position:relative;transition:all .2s;}
+.wax-btn:hover{transform:translateY(-2px);box-shadow:0 10px 34px rgba(139,26,26,.85),0 0 50px rgba(139,26,26,.28);}
+.wax-btn:active{transform:scale(.95);}
+.wax-btn::before{content:'⚜';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:1.9rem;color:rgba(255,220,180,.95);text-shadow:0 1px 3px rgba(0,0,0,.6);}
+.send-txt{font-family:'IM Fell English',serif;font-style:italic;color:var(--sepia-light);font-size:.8rem;line-height:1.7;opacity:.85;}
+
+.slog{background:rgba(4,3,10,.75);border:1px solid rgba(201,168,76,.13);padding:.7rem .9rem;margin-top:.8rem;font-family:'IM Fell English',serif;font-size:.68rem;color:rgba(196,149,106,.8);max-height:64px;overflow-y:auto;font-style:italic;}
+.slog p{margin-bottom:.1rem;opacity:0;animation:fadein .5s ease forwards;}
+@keyframes fadein{to{opacity:.85}}
+
+/* ══ INBOX ══ */
+.inbox-list{display:flex;flex-direction:column;gap:.8rem;max-height:520px;overflow-y:auto;padding-right:.3rem;}
+.inbox-list::-webkit-scrollbar{width:3px;}
+.inbox-list::-webkit-scrollbar-thumb{background:var(--gold-dim);border-radius:2px;}
+
+.inbox-item{
+  padding:1rem 1.2rem;border:1px solid rgba(139,94,60,.35);
+  background:linear-gradient(150deg,#f5e9cc 0%,#e9d5a5 40%,#f2e4c8 100%);
+  cursor:pointer;transition:all .25s;position:relative;overflow:hidden;
+}
+.inbox-item::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;}
+.inbox-item.unread::before{background:var(--red-wax);}
+.inbox-item.read::before{background:rgba(139,94,60,.3);}
+.inbox-item:hover{box-shadow:0 4px 18px rgba(0,0,0,.5);transform:translateX(3px);}
+
+.inbox-from{font-family:'Cinzel',serif;font-size:.5rem;letter-spacing:.18rem;color:var(--sepia);text-transform:uppercase;margin-bottom:.3rem;display:flex;align-items:center;gap:.5rem;}
+.new-dot{color:var(--red-wax);font-size:.6rem;animation:newdot 1.5s ease-in-out infinite alternate;}
+@keyframes newdot{from{opacity:.5}to{opacity:1}}
+.inbox-preview{font-family:'IM Fell English',serif;font-style:italic;font-size:.82rem;color:var(--ink);line-height:1.45;margin-bottom:.3rem;opacity:.9;}
+.inbox-meta{font-family:'Cinzel',serif;font-size:.4rem;letter-spacing:.12rem;color:var(--sepia-light);opacity:.7;}
+
+.inbox-empty{text-align:center;padding:3rem 1rem;font-family:'IM Fell English',serif;font-style:italic;color:rgba(196,149,106,.45);font-size:.85rem;line-height:1.8;}
+
+/* ══ LETTER MODAL ══ */
+#letterModal{
+  position:fixed;inset:0;z-index:300;display:none;align-items:center;justify-content:center;
+  background:rgba(6,4,17,.88);backdrop-filter:blur(4px);
+  opacity:0;transition:opacity .3s;
+}
+#letterModal.open{opacity:1;}
+.modal-inner{
+  max-width:680px;width:92%;max-height:90vh;overflow-y:auto;position:relative;
+  background:linear-gradient(158deg,#f6ead2 0%,#ecd9b0 25%,#e4cfa0 55%,#f2e4cc 100%);
+  border:1px solid var(--sepia);
+  box-shadow:0 20px 80px rgba(0,0,0,.9),inset 0 0 60px rgba(139,94,60,.1);
+  padding:3rem 3.5rem;
+  transform:translateY(20px) scale(.96);
+  transition:transform .3s;
+}
+#letterModal.open .modal-inner{transform:translateY(0) scale(1);}
+.modal-inner::before{content:'';position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,transparent 0px,transparent 30px,rgba(139,94,60,.065) 30px,rgba(139,94,60,.065) 31px);}
+.modal-inner::after{content:'';position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 40%,rgba(139,94,60,.14) 100%);}
+
+.modal-close{position:absolute;top:1rem;right:1.2rem;background:none;border:none;font-family:'Cinzel',serif;font-size:.8rem;color:var(--sepia);cursor:pointer;opacity:.5;transition:opacity .2s;z-index:1;}
+.modal-close:hover{opacity:1;}
+
+.modal-header{text-align:center;margin-bottom:1.5rem;padding-bottom:.8rem;border-bottom:1px solid rgba(139,94,60,.2);position:relative;z-index:1;}
+.modal-brand{font-family:'Cinzel Decorative',serif;font-size:.58rem;letter-spacing:.22rem;color:var(--sepia);display:block;}
+.modal-flourish{color:var(--sepia-light);font-size:.9rem;letter-spacing:.3rem;display:block;opacity:.6;}
+.modal-date{font-family:'IM Fell English',serif;font-style:italic;font-size:.74rem;color:var(--ink-faded);text-align:right;margin-bottom:.8rem;position:relative;z-index:1;}
+.modal-addr{font-family:'Cinzel',serif;font-size:.44rem;letter-spacing:.18rem;color:var(--sepia);margin-bottom:1.2rem;position:relative;z-index:1;}
+.modal-body-text{font-family:'IM Fell English',serif;font-style:italic;font-size:1.05rem;color:var(--ink);line-height:2rem;position:relative;z-index:1;white-space:pre-wrap;min-height:80px;}
+.modal-sig{text-align:right;margin-top:1.5rem;font-family:'IM Fell English',serif;font-style:italic;font-size:.92rem;color:var(--ink-faded);padding-top:.5rem;border-top:1px solid rgba(139,94,60,.2);position:relative;z-index:1;}
+
+/* Tarot in modal */
+.modal-tarot{display:flex;align-items:center;gap:1rem;margin-top:1.5rem;padding:1rem;border:1px solid rgba(139,94,60,.2);background:rgba(16,8,42,.08);position:relative;z-index:1;}
+.modal-tarot-card{width:60px;height:100px;flex-shrink:0;border:1px solid var(--gold-dim);border-radius:3px;background:var(--deep-violet);overflow:hidden;box-shadow:2px 3px 12px rgba(0,0,0,.6);}
+.modal-tarot-inner{position:absolute;inset:3px;border:1px solid rgba(201,168,76,.25);border-radius:2px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;background:linear-gradient(160deg,rgba(74,26,110,.75) 0%,rgba(13,26,58,.95) 100%);}
+.modal-tarot-sym{font-size:1.6rem;filter:drop-shadow(0 0 8px var(--gold-light));}
+.modal-tarot-num{font-family:'Cinzel',serif;font-size:.38rem;color:rgba(201,168,76,.55);}
+.modal-tarot-name{font-family:'Cinzel',serif;font-size:.24rem;color:var(--gold-light);text-transform:uppercase;letter-spacing:.05rem;text-align:center;padding:0 2px;}
+.modal-tarot-info{flex:1;}
+.modal-tarot-label{font-family:'Cinzel',serif;font-size:.42rem;letter-spacing:.25rem;color:var(--gold-dim);text-transform:uppercase;margin-bottom:.25rem;display:block;}
+.modal-tarot-meaning{font-family:'IM Fell English',serif;font-style:italic;font-size:.8rem;color:var(--sepia-light);line-height:1.5;}
+
+.modal-reply-btn{margin-top:1.2rem;background:transparent;border:1px solid rgba(139,94,60,.4);padding:.5rem 1.5rem;font-family:'Cinzel',serif;font-size:.45rem;letter-spacing:.25rem;color:var(--sepia);text-transform:uppercase;cursor:pointer;transition:all .25s;display:block;width:100%;text-align:center;position:relative;z-index:1;}
+.modal-reply-btn:hover{background:rgba(139,94,60,.08);border-color:var(--sepia);}
+
+/* ══ MAP ══ */
+.map-frame{border:1px solid var(--gold-dim);background:#030209;box-shadow:0 0 0 4px rgba(6,4,17,.95),0 0 0 5px rgba(201,168,76,.15),0 14px 55px rgba(0,0,0,.95);overflow:hidden;}
+.map-titlebar{background:linear-gradient(90deg,#08040f,#12091e,#08040f);border-bottom:1px solid rgba(201,168,76,.2);padding:.6rem 1.2rem;display:flex;justify-content:space-between;align-items:center;}
+.map-titlebar span{font-family:'Cinzel',serif;font-size:.46rem;letter-spacing:.32rem;color:var(--gold);text-transform:uppercase;opacity:.8;}
+.pdot{width:7px;height:7px;border-radius:50%;background:#4a9e4a;box-shadow:0 0 10px #4a9e4a;animation:pulse 2.5s ease-in-out infinite;}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.3;transform:scale(.8)}}
+#mapSvg{width:100%;height:340px;display:block;}
+.map-log-bar{background:rgba(3,2,9,.95);border-top:1px solid rgba(201,168,76,.12);padding:.55rem 1rem;font-family:'IM Fell English',serif;font-size:.66rem;color:rgba(201,168,76,.65);font-style:italic;min-height:2.2rem;}
+.map-log-bar p{opacity:0;animation:fadein .5s forwards;}
+
+.footer-notice{grid-column:1/-1;text-align:center;padding:1.2rem;font-family:'IM Fell English',serif;font-style:italic;color:rgba(201,168,76,.25);font-size:.68rem;letter-spacing:.12rem;border-top:1px solid rgba(201,168,76,.08);margin-top:.8rem;}
+
+@media(max-width:900px){
+  .main-wrap{grid-template-columns:1fr;}
+  .footer-notice{grid-column:1;}
+}
+</style>
+</head>
+<body>
+
+<div class="cosmos-bg"></div>
+<div class="stars-layer" id="starsLayer"></div>
+<div class="frame"></div>
+
+<!-- Corner Sigils -->
+<svg class="csigil tl" viewBox="0 0 78 78" fill="none"><path d="M4 4L32 4L4 32Z" stroke="#c9a84c" stroke-width=".7" fill="rgba(201,168,76,.04)"/><path d="M2 2L2 48M2 2L48 2" stroke="#c9a84c" stroke-width=".45" opacity=".38"/><circle cx="20" cy="20" r="9" stroke="#c9a84c" stroke-width=".45" fill="none"/><text x="20" y="24.5" font-size="9" fill="#c9a84c" text-anchor="middle" font-family="serif">☿</text></svg>
+<svg class="csigil tr" viewBox="0 0 78 78" fill="none"><path d="M4 4L32 4L4 32Z" stroke="#c9a84c" stroke-width=".7" fill="rgba(201,168,76,.04)"/><path d="M2 2L2 48M2 2L48 2" stroke="#c9a84c" stroke-width=".45" opacity=".38"/><circle cx="20" cy="20" r="9" stroke="#c9a84c" stroke-width=".45" fill="none"/><text x="20" y="24.5" font-size="9" fill="#c9a84c" text-anchor="middle" font-family="serif">☽</text></svg>
+<svg class="csigil bl" viewBox="0 0 78 78" fill="none"><path d="M4 4L32 4L4 32Z" stroke="#c9a84c" stroke-width=".7" fill="rgba(201,168,76,.04)"/><path d="M2 2L2 48M2 2L48 2" stroke="#c9a84c" stroke-width=".45" opacity=".38"/><circle cx="20" cy="20" r="9" stroke="#c9a84c" stroke-width=".45" fill="none"/><text x="20" y="24.5" font-size="9" fill="#c9a84c" text-anchor="middle" font-family="serif">☉</text></svg>
+<svg class="csigil br" viewBox="0 0 78 78" fill="none"><path d="M4 4L32 4L4 32Z" stroke="#c9a84c" stroke-width=".7" fill="rgba(201,168,76,.04)"/><path d="M2 2L2 48M2 2L48 2" stroke="#c9a84c" stroke-width=".45" opacity=".38"/><circle cx="20" cy="20" r="9" stroke="#c9a84c" stroke-width=".45" fill="none"/><text x="20" y="24.5" font-size="9" fill="#c9a84c" text-anchor="middle" font-family="serif">♄</text></svg>
+
+<div class="mcipher right">OMNIA PER LITTERA · ARCANUM ET SIGILLUM · ANNO MDCCCXVIII · TÉLÉGRAPHE ROYAL</div>
+<div class="mcipher left">OMNIA ARCANA · LITTERA ET SIGILLUM · STELLAE NUNQUAM MENTIUNTUR · ANNO MDCCCXVIII</div>
+<div class="send-flash" id="sendFlash"></div>
+
+<!-- ══ LOGIN SCREEN ══ -->
+<div id="loginScreen">
+  <div id="loginBox">
+    <span class="login-glyph">⚜</span>
+    <div class="login-title">TÉLÉGRAPHE</div>
+    <div class="login-sub">Système Royal · Correspondance Secrète</div>
+    <div class="login-motto">«&thinsp;Назовите себя, дабы получить доступ к системе&thinsp;»</div>
+    <span class="login-label">Ваше имя или псевдоним</span>
+    <input type="text" class="login-input" id="loginName" placeholder="Baron von..." onkeydown="loginKeydown(event)" autofocus/>
+    <button class="login-btn" onclick="enterSystem()">Войти в систему</button>
+    <div class="login-hint">Введите то же имя позже, чтобы вернуться к своим письмам</div>
+  </div>
+</div>
+
+<!-- ══ MAIN APP ══ -->
+<div id="mainApp">
+
+  <!-- MASTHEAD -->
+  <header class="masthead">
+    <div class="masthead-eyebrow">Système Royal · Correspondance Secrète & Occulte</div>
+    <div class="masthead-title">TÉLÉGRAPHE</div>
+    <span class="orn-sep">⋆ ☽ ⊕ ☾ ⋆</span>
+    <div class="masthead-motto">«&thinsp;Звёзды читают наши письма прежде получателя&thinsp;»</div>
+    <div class="masthead-date" id="headerDate">—</div>
+    <div class="user-badge">Вы вошли как: <span class="user-badge-name" id="currentUserLabel">—</span></div>
+  </header>
+
+  <!-- MAIN -->
+  <div class="main-wrap">
+
+    <!-- LEFT COLUMN -->
+    <div>
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="compose" onclick="showTab('compose')">✦ Написать</button>
+        <button class="tab-btn" data-tab="inbox" onclick="showTab('inbox')">
+          ✉ Входящие
+          <span class="inbox-badge" id="inboxBadge"></span>
+        </button>
+      </div>
+
+      <!-- COMPOSE TAB -->
+      <div class="tab-content" id="tab-compose" style="display:block;">
+        <div class="parchment-paper">
+          <svg class="letter-watermark" viewBox="0 0 200 200"><circle cx="100" cy="100" r="88" fill="none" stroke="#8b5e3c" stroke-width=".5"/><circle cx="100" cy="100" r="58" fill="none" stroke="#8b5e3c" stroke-width=".3"/><polygon points="100,18 117,70 172,70 128,100 144,152 100,122 56,152 72,100 28,70 83,70" fill="none" stroke="#8b5e3c" stroke-width=".35"/><text x="100" y="104" font-family="serif" font-size="14" fill="#8b5e3c" text-anchor="middle">⚷</text></svg>
+
+          <div class="postmark"><div class="postmark-text">Télégraphe<br>Royal<br>✦ 1818 ✦</div></div>
+
+          <div class="letter-header">
+            <span class="letter-brand">Télégraphe Royal · Département des Arcanes</span>
+            <span class="letter-flourish">— ✦ ☽ ✦ —</span>
+          </div>
+
+          <div class="letter-date-right" id="letterDate">—</div>
+
+          <div class="fgroup">
+            <span class="flabel">От кого</span>
+            <input type="text" class="finput" id="fromSig" placeholder="Ваше имя..."/>
+          </div>
+          <div class="fgroup">
+            <span class="flabel">Кому (имя получателя)</span>
+            <input type="text" class="finput" id="toField" placeholder="Имя получателя точно как он вошёл в систему..."/>
+          </div>
+          <div class="fgroup">
+            <span class="flabel">Город назначения</span>
+            <select class="finput" id="destField">
+              <option value="">— Избрать город —</option>
+              <option value="Paris">Париж, Франция</option>
+              <option value="London">Лондон, Туманная Англия</option>
+              <option value="Vienna">Вена, Австрия</option>
+              <option value="Petersburg">Санкт-Петербург, Россия</option>
+              <option value="Constantinople">Константинополь</option>
+              <option value="Venice">Венеция, Республика</option>
+              <option value="Prague">Прага, Богемия</option>
+              <option value="Lisbon">Лиссабон, Португалия</option>
+            </select>
+          </div>
+          <div class="fgroup">
+            <span class="flabel">Содержание депеши</span>
+            <textarea class="letter-body" id="messageField" placeholder="Здесь запишите слова вашего послания..."></textarea>
+          </div>
+
+          <div class="letter-sig">
+            <div class="letter-sig-line" id="sigPreview">—</div>
+          </div>
+        </div>
+
+        <div class="tarot-preview-box">
+          <div class="tmini">
+            <div class="tmini-inner">
+              <div class="tmini-number" id="tnum">•</div>
+              <div class="tmini-symbol" id="tsym">✦</div>
+              <div class="tmini-name" id="tname">— — —</div>
+            </div>
+          </div>
+          <div class="tprophecy">
+            <span class="tprophecy-label">✦ Предсказание для сего письма</span>
+            <div class="tprophecy-text" id="tprophecy">Напишите послание, дабы звёзды назначили ему карту судьбы...</div>
+          </div>
+        </div>
+
+        <div class="send-area">
+          <button class="wax-btn" onclick="sendLetter()" title="Запечатать и отправить"></button>
+          <div class="send-txt">
+            Прижмите восковую печать, дабы скрепить.<br>
+            Карта Таро будет сопровождать депешу<br>
+            <em style="opacity:.6;font-size:.72rem;">до порога получателя.</em>
+          </div>
+        </div>
+
+        <div class="slog" id="statusLog"><p>◈ Télégraphe активирован. Ожидание депеш...</p></div>
+      </div>
+
+      <!-- INBOX TAB -->
+      <div class="tab-content" id="tab-inbox" style="display:none;">
+        <div class="inbox-list" id="inboxList">
+          <div class="inbox-empty">
+            ⚜<br><br>
+            Входящих депеш нет.<br>
+            <em>Звёзды молчат — никто не написал вам.</em>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT: MAP -->
+    <div>
+      <div class="slabel">Карта странствий</div>
+      <div class="map-frame">
+        <div class="map-titlebar">
+          <span>Depêches en transit</span>
+          <div class="pdot"></div>
+          <span id="transitCount">0 в пути</span>
+        </div>
+        <svg id="mapSvg" viewBox="0 0 800 340" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <radialGradient id="seaGrad" cx="50%" cy="50%" r="55%"><stop offset="0%" style="stop-color:#0d0a1e"/><stop offset="100%" style="stop-color:#030210"/></radialGradient>
+            <radialGradient id="mvign" cx="50%" cy="50%" r="70%"><stop offset="0%" style="stop-color:transparent"/><stop offset="100%" style="stop-color:#030210;stop-opacity:.6"/></radialGradient>
+            <filter id="glow"><feGaussianBlur stdDeviation="2.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+          </defs>
+          <rect width="800" height="340" fill="url(#seaGrad)"/>
+          <g opacity=".06" stroke="#c9a84c" stroke-width=".4">
+            <line x1="0" y1="60" x2="800" y2="60"/><line x1="0" y1="120" x2="800" y2="120"/>
+            <line x1="0" y1="180" x2="800" y2="180"/><line x1="0" y1="240" x2="800" y2="240"/>
+            <line x1="0" y1="300" x2="800" y2="300"/>
+            <line x1="100" y1="0" x2="100" y2="340"/><line x1="200" y1="0" x2="200" y2="340"/>
+            <line x1="300" y1="0" x2="300" y2="340"/><line x1="400" y1="0" x2="400" y2="340"/>
+            <line x1="500" y1="0" x2="500" y2="340"/><line x1="600" y1="0" x2="600" y2="340"/>
+            <line x1="700" y1="0" x2="700" y2="340"/>
+          </g>
+          <!-- Constellations -->
+          <g opacity=".12" fill="#c9a84c">
+            <circle cx="640" cy="50" r="1.5"/><circle cx="655" cy="41" r="1"/><circle cx="662" cy="57" r="1.2"/><circle cx="672" cy="45" r="1"/>
+            <line x1="640" y1="50" x2="655" y2="41" stroke="#c9a84c" stroke-width=".3"/><line x1="655" y1="41" x2="662" y2="57" stroke="#c9a84c" stroke-width=".3"/><line x1="662" y1="57" x2="672" y2="45" stroke="#c9a84c" stroke-width=".3"/>
+            <circle cx="565" cy="290" r="1.5"/><circle cx="578" cy="280" r="1"/><circle cx="588" cy="297" r="1.2"/>
+            <line x1="565" y1="290" x2="578" y2="280" stroke="#c9a84c" stroke-width=".3"/><line x1="578" y1="280" x2="588" y2="297" stroke="#c9a84c" stroke-width=".3"/>
+          </g>
+          <!-- Alchemy symbols on sea -->
+          <text x="48" y="235" font-size="13" fill="#c9a84c" opacity=".065" font-family="serif">☿</text>
+          <text x="462" y="262" font-size="11" fill="#c9a84c" opacity=".06" font-family="serif">♄</text>
+          <text x="118" y="302" font-size="11" fill="#c9a84c" opacity=".055" font-family="serif">☽</text>
+          <!-- Landmasses -->
+          <g fill="#1a1030" stroke="#c9a84c" stroke-width=".55" opacity=".88">
+            <polygon points="94,135 132,103 162,108 168,139 148,170 112,177 89,161"/>
+            <polygon points="154,103 212,83 242,93 248,125 222,145 192,150 162,138 148,117"/>
+            <polygon points="162,47 196,37 202,68 182,83 159,78 154,61"/>
+            <polygon points="150,47 162,39 167,52 156,58"/>
+            <polygon points="210,78 262,73 292,83 298,115 272,125 242,119 210,103"/>
+            <polygon points="242,123 272,119 287,153 278,195 258,213 242,197 234,173 232,143"/>
+            <polygon points="218,33 272,17 302,38 292,67 256,73 218,58"/>
+            <polygon points="292,77 382,63 402,93 392,133 352,150 312,143 290,118"/>
+            <polygon points="297,138 362,137 372,168 352,195 322,207 294,187 282,162"/>
+            <polygon points="372,43 472,28 492,73 462,113 402,123 372,93 357,63"/>
+            <polygon points="80,190 198,178 282,187 292,233 260,253 182,260 100,250 77,225"/>
+            <polygon points="368,160 432,145 450,170 430,195 395,200 364,185"/>
+          </g>
+          <!-- Cities -->
+          <g filter="url(#glow)">
+            <circle class="city-dot" cx="196" cy="118" r="3.5" fill="#e8c96a"/>
+            <text x="196" y="112" font-family="IM Fell English,serif" font-size="7" fill="#c9a84c" text-anchor="middle" font-style="italic">Paris</text>
+            <circle class="city-dot" cx="178" cy="71" r="3.5" fill="#e8c96a"/>
+            <text x="178" y="65" font-family="IM Fell English,serif" font-size="7" fill="#c9a84c" text-anchor="middle" font-style="italic">London</text>
+            <circle class="city-dot" cx="302" cy="111" r="3.5" fill="#e8c96a"/>
+            <text x="309" y="105" font-family="IM Fell English,serif" font-size="7" fill="#c9a84c" text-anchor="start" font-style="italic">Wien</text>
+            <circle class="city-dot" cx="398" cy="58" r="3.5" fill="#e8c96a"/>
+            <text x="398" y="52" font-family="IM Fell English,serif" font-size="6.5" fill="#c9a84c" text-anchor="middle" font-style="italic">Peterburg</text>
+            <circle class="city-dot" cx="368" cy="165" r="3.5" fill="#e8c96a"/>
+            <text x="376" y="159" font-family="IM Fell English,serif" font-size="6.5" fill="#c9a84c" text-anchor="start" font-style="italic">Stamboul</text>
+            <circle class="city-dot" cx="258" cy="138" r="3.5" fill="#e8c96a"/>
+            <text x="266" y="135" font-family="IM Fell English,serif" font-size="7" fill="#c9a84c" text-anchor="start" font-style="italic">Venezia</text>
+            <circle class="city-dot" cx="270" cy="95" r="3.5" fill="#e8c96a"/>
+            <text x="270" y="89" font-family="IM Fell English,serif" font-size="7" fill="#c9a84c" text-anchor="middle" font-style="italic">Praha</text>
+            <circle class="city-dot" cx="100" cy="148" r="3.5" fill="#e8c96a"/>
+            <text x="100" y="142" font-family="IM Fell English,serif" font-size="7" fill="#c9a84c" text-anchor="middle" font-style="italic">Lisboa</text>
+          </g>
+          <!-- Compass -->
+          <g transform="translate(706,295)">
+            <circle r="20" fill="none" stroke="#c9a84c" stroke-width=".4" opacity=".25"/>
+            <polygon points="0,-18 3,-5 0,0 -3,-5" fill="#c9a84c" opacity=".62"/>
+            <polygon points="0,18 3,5 0,0 -3,5" fill="#7a6020" opacity=".62"/>
+            <polygon points="-18,0 -5,3 0,0 -5,-3" fill="#7a6020" opacity=".62"/>
+            <polygon points="18,0 5,3 0,0 5,-3" fill="#c9a84c" opacity=".62"/>
+            <text x="0" y="-22" font-family="Cinzel,serif" font-size="6" fill="#c9a84c" text-anchor="middle" opacity=".65">N</text>
+          </g>
+          <rect x="2" y="2" width="796" height="336" fill="none" stroke="#c9a84c" stroke-width="1.3" opacity=".25"/>
+          <rect width="800" height="340" fill="url(#mvign)"/>
+          <g id="flyingLetters"></g>
+        </svg>
+        <div class="map-log-bar" id="mapLog"><p>◈ Télégraphe ожидает первой депеши...</p></div>
+      </div>
+    </div>
+
+    <div class="footer-notice">
+      ✦ &ensp; Все депеши проходят через Созвездие Меркурия · Покровителя Писем &ensp; ✦ &ensp;
+      Карты Таро назначаются волей Небесных Архонтов &ensp; ✦
+    </div>
+  </div>
+</div>
+
+<!-- ══ LETTER MODAL ══ -->
+<div id="letterModal" onclick="if(event.target===this)closeModal()">
+  <div class="modal-inner">
+    <button class="modal-close" onclick="closeModal()">✕ закрыть</button>
+
+    <div class="modal-header">
+      <span class="modal-brand">Télégraphe Royal · Входящая депеша</span>
+      <span class="modal-flourish">— ✦ ☽ ✦ —</span>
+    </div>
+
+    <div class="modal-date" id="modalDate">—</div>
+    <div class="modal-addr">
+      От: <strong id="modalFrom">—</strong> &ensp;→&ensp; Кому: <strong id="modalTo">—</strong>
+    </div>
+
+    <div class="modal-body-text" id="modalBody"></div>
+
+    <div class="modal-sig" id="modalSig">—</div>
+
+    <div class="modal-tarot">
+      <div class="modal-tarot-card" style="position:relative;">
+        <div class="modal-tarot-inner" style="position:absolute;inset:3px;border:1px solid rgba(201,168,76,.25);border-radius:2px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;background:linear-gradient(160deg,rgba(74,26,110,.75) 0%,rgba(13,26,58,.95) 100%);">
+          <div class="modal-tarot-num" id="modalTarotNum">•</div>
+          <div class="modal-tarot-sym" id="modalTarotSym">✦</div>
+          <div class="modal-tarot-name" id="modalTarotName">—</div>
+        </div>
+      </div>
+      <div class="modal-tarot-info">
+        <span class="modal-tarot-label">✦ Карта, сопровождавшая депешу</span>
+        <div class="modal-tarot-meaning" id="modalTarotMeaning">—</div>
+      </div>
+    </div>
+
+    <button class="modal-reply-btn" onclick="closeModal(); showTab('compose'); document.querySelector('[data-tab=compose]').classList.add('active');">
+      ✦ Ответить на сие послание
+    </button>
+  </div>
+</div>
+
+</body>
+</html>
